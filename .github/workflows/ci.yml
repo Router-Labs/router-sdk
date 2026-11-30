@@ -34,6 +34,6 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
-      # Unit tests mock the network and the Arcium tree; this loads the shipped entrypoint.
+      # Unit tests mock the network; this loads the shipped entrypoint.
       - name: Import built entrypoint
         run: node -e "import('./dist/index.js').then(m => { if (!m.SolRouter) throw new Error('SolRouter export missing') })"

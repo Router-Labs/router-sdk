@@ -9,15 +9,28 @@ export interface SolRouterConfig {
   baseUrl?: string;
   /** Enable encryption (defaults to true) */
   encrypted?: boolean;
-  /** Retry safe GET reads on 429/502/503 (default: true, at most two retries). Never retries POSTs. */
+  /** Retry safe GET reads on 429/502/503 (default: true, at most two retries). The only POST replay is one resealed retry after tee_key_mismatch. */
   retryReads?: boolean;
   /**
    * Optional base64 TEE X25519 public key to pin. When set, the SDK compares
    * the key served by GET /tee/public-key to this value and refuses to encrypt
    * on a mismatch (a compromised backend cannot substitute its own key). When
-   * unset, behavior is unchanged: the served key is trusted as before.
+   * unset, the served key is trusted unless verifyAttestation is enabled.
    */
   teePublicKey?: string;
+  /**
+   * Verify the TDX attestation before encrypting (default: false). This path
+   * requires the optional @phala/dcap-qvl peer and refuses to encrypt when the
+   * quote, key binding, or TCB status fails verification.
+   */
+  verifyAttestation?: boolean;
+  /** Optional DCAP collateral settings used when verifyAttestation is true. */
+  attestationOptions?: {
+    /** PCCS URL passed to @phala/dcap-qvl (defaults to the library default). */
+    pccsUrl?: string;
+    /** Whole-operation collateral timeout in milliseconds. */
+    timeoutMs?: number;
+  };
 }
 
 export interface ChatOptions {
@@ -87,9 +100,10 @@ export interface EncryptedData {
   nonce: string;
   publicKey: string;
   ephemeralPrivateKey?: string;
-  // Encoding tag the TEE echoes on its response ('1.0' = 1 byte/element,
-  // '2.0-packed31' = 31 bytes/element). Drives version-aware decoding.
-  version?: string;
+  /** AEAD algorithm identifier. Only X25519-XChaCha20-Poly1305 is accepted. */
+  algorithm: string;
+  /** Wire format version. Only 3.0-xchacha is accepted. */
+  version: string;
 }
 
 export interface BalanceResponse {
@@ -97,7 +111,7 @@ export interface BalanceResponse {
   balanceFormatted: string;
 }
 
-/** Summary returned by GET /skills — one entry per installed SKILL.md */
+/** Summary returned by GET /skills, one entry per installed SKILL.md */
 export interface SkillSummary {
   id: string;
   name: string;
@@ -121,7 +135,7 @@ export interface Skill {
   body: string;
 }
 
-/** A matched skill from POST /skills/match — description trimmed for UI */
+/** A matched skill from POST /skills/match, description trimmed for UI */
 export interface SkillMatch {
   id: string;
   name: string;

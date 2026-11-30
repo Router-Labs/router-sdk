@@ -1,6 +1,6 @@
 {
   "name": "@solrouter/sdk",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "SolRouter Privacy SDK - End-to-end encrypted AI API calls",
   "type": "module",
   "main": "dist/index.js",
@@ -23,6 +23,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "prove:v3": "node scripts/prove-v3-roundtrip.mjs",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
@@ -30,7 +31,8 @@
     "privacy",
     "ai",
     "encryption",
-    "arcium",
+    "tee",
+    "xchacha20",
     "llm"
   ],
   "author": "SolRouter",
@@ -44,9 +46,20 @@
     "url": "https://github.com/Router-Labs/router-sdk/issues"
   },
   "dependencies": {
-    "@arcium-hq/client": "^0.15.0"
+    "@noble/ciphers": "^1.3.0",
+    "@noble/curves": "^1.9.7",
+    "@noble/hashes": "^1.8.0"
+  },
+  "peerDependencies": {
+    "@phala/dcap-qvl": "^0.7.3"
+  },
+  "peerDependenciesMeta": {
+    "@phala/dcap-qvl": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@phala/dcap-qvl": "^0.7.3",
     "@types/node": "^20.0.0",
     "@vitest/coverage-v8": "^2.0.0",
     "typescript": "^5.4.0",

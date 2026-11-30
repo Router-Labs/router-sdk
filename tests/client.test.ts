@@ -27,6 +27,7 @@ vi.mock('../src/encryption.js', () => ({
   packageForTEE: vi.fn(),
   clearSession: vi.fn(),
   fetchTeePublicKey: vi.fn(),
+  forgetTeePublicKey: vi.fn(),
 }));
 
 describe('SolRouter Client', () => {
@@ -50,7 +51,7 @@ describe('SolRouter Client', () => {
     });
 
     it('accepts real-world 44-char keys (server strips base64 chars, so random part can be <32)', () => {
-      // Server-generated keys can be 30–32 random chars after sk_solrouter_ due to base64 stripping.
+      // Server-generated keys can be 30-32 random chars after sk_solrouter_ due to base64 stripping.
       const realShape = 'sk_solrouter_2IANWYHHgDF50CEOT2mgFWsWVMZOoLD'; // 44 chars, 31 random
       expect(() => new SolRouter({ apiKey: realShape })).not.toThrow();
     });
@@ -109,6 +110,8 @@ describe('SolRouter Client', () => {
         nonce: 'nonce',
         publicKey: 'pubkey',
         ephemeralPrivateKey: 'privkey',
+        algorithm: 'X25519-XChaCha20-Poly1305',
+        version: '3.0-xchacha',
       });
       vi.mocked(encryption.packageForTEE).mockReturnValue('{"encrypted": true}');
       vi.mocked(encryption.decrypt).mockResolvedValue('decrypted response');
@@ -358,9 +361,11 @@ describe('SolRouter Client', () => {
         nonce: 'nonce-value',
         publicKey: 'public-key',
         ephemeralPrivateKey: 'private-key',
+        algorithm: 'X25519-XChaCha20-Poly1305',
+        version: '3.0-xchacha',
       });
       vi.mocked(encryption.packageForTEE).mockReturnValue(
-        '{"ciphertext":"encrypted","algorithm":"Arcium-RescueCipher"}'
+        '{"ciphertext":"encrypted","algorithm":"X25519-XChaCha20-Poly1305"}'
       );
       vi.mocked(encryption.decrypt).mockResolvedValue('Decrypted AI response');
     });
@@ -405,7 +410,7 @@ describe('SolRouter Client', () => {
 
       await pinnedClient.chat('secret');
 
-      expect(encryption.encrypt).toHaveBeenCalledWith('secret', TEST_BASE_URL, true, 'pinned-key-b64');
+      expect(encryption.encrypt).toHaveBeenCalledWith('secret', TEST_BASE_URL, true, 'pinned-key-b64', undefined);
     });
 
     it('encrypts prompt client-side before sending', async () => {
@@ -424,7 +429,7 @@ describe('SolRouter Client', () => {
 
       await client.chat('sensitive prompt');
 
-      expect(encryption.encrypt).toHaveBeenCalledWith('sensitive prompt', TEST_BASE_URL, true);
+      expect(encryption.encrypt).toHaveBeenCalledWith('sensitive prompt', TEST_BASE_URL, true, undefined, undefined);
       expect(encryption.packageForTEE).toHaveBeenCalled();
     });
 
@@ -448,7 +453,7 @@ describe('SolRouter Client', () => {
       const body = JSON.parse(callArgs[1].body);
 
       expect(body.encryptedPrompt).toBe(
-        '{"ciphertext":"encrypted","algorithm":"Arcium-RescueCipher"}'
+        '{"ciphertext":"encrypted","algorithm":"X25519-XChaCha20-Poly1305"}'
       );
       expect(body.model).toBe('nosana:gpt-oss:20b');
     });
@@ -477,6 +482,26 @@ describe('SolRouter Client', () => {
         },
         'private-key' // ephemeralPrivateKey from encrypt result
       );
+    });
+
+    it('extracts the response field from the decrypted JSON envelope', async () => {
+      vi.mocked(encryption.decrypt).mockResolvedValueOnce(JSON.stringify({ response: 'envelope answer' }));
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            encryptedResponse: JSON.stringify({
+              ciphertext: 'encrypted-response',
+              nonce: 'resp-nonce',
+              publicKey: 'tee-pubkey',
+            }),
+            metadata: { model: 'test' },
+          }),
+      });
+
+      const response = await client.chat('test');
+
+      expect(response.message).toBe('envelope answer');
     });
 
     it('returns encrypted: true and privacyAttestationId', async () => {
@@ -576,6 +601,32 @@ describe('SolRouter Client', () => {
       expect(encryption.encrypt).not.toHaveBeenCalled();
     });
 
+    it('passes attestation verification settings through to encrypt', async () => {
+      const verifyingClient = new SolRouter({
+        apiKey: TEST_API_KEY,
+        baseUrl: TEST_BASE_URL,
+        encrypted: true,
+        verifyAttestation: true,
+        attestationOptions: { pccsUrl: 'https://pccs.example', timeoutMs: 1234 },
+      });
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            encryptedResponse: JSON.stringify({ ciphertext: 'x', nonce: 'y', publicKey: 'z' }),
+            metadata: { model: 'test' },
+          }),
+      });
+
+      await verifyingClient.chat('secret');
+
+      expect(encryption.encrypt).toHaveBeenCalledWith('secret', TEST_BASE_URL, true, undefined, {
+        verify: true,
+        pccsUrl: 'https://pccs.example',
+        timeoutMs: 1234,
+      });
+    });
+
     describe('Error Handling', () => {
       it('throws error when TEE endpoint fails', async () => {
         mockFetch.mockResolvedValueOnce({
@@ -585,6 +636,69 @@ describe('SolRouter Client', () => {
         });
 
         await expect(client.chat('test')).rejects.toThrow('SolRouter API error: TEE unavailable');
+      });
+
+      it('refetches the TEE key and retries once after HTTP 409 tee_key_mismatch', async () => {
+        mockFetch
+          .mockResolvedValueOnce({
+            ok: false,
+            status: 409,
+            json: () => Promise.resolve({ error: 'tee_key_mismatch' }),
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            json: () => Promise.resolve({
+              encryptedResponse: JSON.stringify({ ciphertext: 'x', nonce: 'y', publicKey: 'z' }),
+              metadata: { model: 'test' },
+            }),
+          });
+
+        const response = await client.chat('test');
+
+        expect(response.message).toBe('Decrypted AI response');
+        expect(encryption.forgetTeePublicKey).toHaveBeenCalledWith(TEST_BASE_URL);
+        expect(encryption.forgetTeePublicKey).toHaveBeenCalledTimes(1);
+        expect(encryption.encrypt).toHaveBeenCalledTimes(2);
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+        expect(mockFetch.mock.calls.every(([url, init]) => url === `${TEST_BASE_URL}/tee/process` && init.method === 'POST')).toBe(true);
+      });
+
+      it('does not retry a second time when tee_key_mismatch repeats', async () => {
+        mockFetch
+          .mockResolvedValueOnce({
+            ok: false,
+            status: 409,
+            json: () => Promise.resolve({ error: 'tee_key_mismatch' }),
+          })
+          .mockResolvedValueOnce({
+            ok: false,
+            status: 409,
+            json: () => Promise.resolve({ error: 'tee_key_mismatch' }),
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            json: () => Promise.resolve({
+              encryptedResponse: JSON.stringify({ ciphertext: 'x', nonce: 'y', publicKey: 'z' }),
+            }),
+          });
+
+        await expect(client.chat('test')).rejects.toThrow('SolRouter API error: tee_key_mismatch');
+        expect(encryption.forgetTeePublicKey).toHaveBeenCalledTimes(1);
+        expect(encryption.encrypt).toHaveBeenCalledTimes(2);
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+      });
+
+      it('does not retry an HTTP 409 without the tee_key_mismatch code', async () => {
+        mockFetch.mockResolvedValueOnce({
+          ok: false,
+          status: 409,
+          json: () => Promise.resolve({ error: 'conflict' }),
+        });
+
+        await expect(client.chat('test')).rejects.toThrow('SolRouter API error: conflict');
+        expect(encryption.forgetTeePublicKey).not.toHaveBeenCalled();
+        expect(encryption.encrypt).toHaveBeenCalledTimes(1);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
       });
     });
   });
@@ -654,6 +768,7 @@ describe('SolRouter Client', () => {
       const client = new SolRouter({ apiKey: TEST_API_KEY, baseUrl: TEST_BASE_URL, encrypted: true });
       vi.mocked(encryption.encrypt).mockResolvedValue({
         ciphertext: 'c', nonce: 'n', publicKey: 'p', ephemeralPrivateKey: 'e',
+        algorithm: 'X25519-XChaCha20-Poly1305', version: '3.0-xchacha',
       });
       vi.mocked(encryption.packageForTEE).mockReturnValue('{}');
       mockFetch.mockResolvedValueOnce({

@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-30
+
+### Breaking changes
+- The SDK now speaks only TEE wire format `3.0-xchacha`. Legacy Arcium RescueCipher
+  bundles (`1.0` and `2.0-packed31`) are not encrypted or accepted for decryption.
+- `packageForTEE()` now emits the exact v3 bundle fields: `ciphertext`, `nonce`,
+  `publicKey`, `algorithm`, and `version`. The ciphertext is the raw AEAD ciphertext
+  in base64, the nonce is 24 bytes, `algorithm` is `X25519-XChaCha20-Poly1305`, and
+  `version` is `3.0-xchacha`.
+- `EncryptedData` now requires `algorithm` and `version`. `ephemeralPrivateKey` remains
+  local decrypt state and is still excluded from the wire package.
+- `decrypt()` rejects missing, legacy, downgraded, or tampered bundles by throwing.
+  It no longer attempts to decode RescueCipher field elements.
+- `decrypt()` now returns the exact plaintext. JSON response-envelope extraction moved
+  into `SolRouter.chat()`, whose returned `message` behavior is unchanged.
+- Production encryption dependencies are now `@noble/ciphers`, `@noble/curves`, and
+  `@noble/hashes`. `@arcium-hq/client` is no longer a package dependency.
+
+### Added
+- X25519 ephemeral key exchange, HKDF-SHA256 with info string `solrouter-tee-v3`,
+  and XChaCha20-Poly1305 with AAD `3.0-xchacha` for encrypted prompts and responses.
+- `verifyTeeAttestation()` for Intel TDX verification. It DCAP-verifies the quote with
+  `@phala/dcap-qvl`, requires TCB status `UpToDate`, checks the report data key binding,
+  and enforces byte equality between the served encryption key and the attested key.
+- Optional client-side attestation enforcement through `verifyAttestation: true` and
+  `attestationOptions`. `@phala/dcap-qvl` is an optional peer, so applications that do
+  not enable this path do not install its dependency tree.
+- `fetchTeeAttestation()` and `forgetTeePublicKey()` exports.
+- One bounded recovery retry for encrypted inference: after HTTP 409 with error
+  `tee_key_mismatch`, the SDK forgets the cached key, refetches it, reseals the prompt,
+  and retries once.
+
+### Security
+- Ciphertexts are authenticated. Tampering now throws during AEAD decryption instead of
+  producing garbage plaintext.
+- Manual TEE key pinning through `teePublicKey` remains supported and still refuses to
+  encrypt on a byte mismatch.
+
+### Verification performed for this entry
+- `npm run build` completed `tsc` with exit code 0.
+- `npm test` reported `Test Files  5 passed (5)` and `Tests  174 passed (174)`.
+- `npm run prove:v3` used the enclave reference
+  `SolRouter/dev/backend/tee-service/src/v3Crypto.js` with SHA-256
+  `91447f8ed49a1b25bf15db577b2c5fabf2da983783a661f482711e8b4410315b` and reported:
+  `SDK → enclave decrypt: OK`, `enclave → SDK decrypt: OK`,
+  `tampered ciphertext rejected by enclave AEAD: OK`, and `nonce bytes: 24`.
+- `npm ls --omit=dev --all --depth=0` listed only `@noble/ciphers@1.3.0`,
+  `@noble/curves@1.9.7`, and `@noble/hashes@1.8.0` as production dependencies.
+- This entry records local verification only. The package was not published to npm.
+
 ## [1.2.0] - 2026-09-27
 
 The npm 1.2.0 tarball's `dist/` is byte-identical to a build of `585730e`, so it
@@ -57,7 +107,7 @@ unreleased.
 ## [1.1.0]
 
 ### Added
-- `client.skills.{list,get,match}` — introspect agentskills.io skills exposed by the backend.
+- `client.skills.{list,get,match}`: introspect agentskills.io skills exposed by the backend.
 - BRAID structured reasoning via `client.chat(prompt, { reasoning: 'braid' })`, with an
   optional `braidTrace` (GRD id, Mermaid graph, per-node timings) in the response.
 
@@ -86,7 +136,9 @@ unreleased.
   `client.chat()`, `client.getBalance()`, live web search, RAG options, and a connection
   test script under `examples/`.
 
-[Unreleased]: https://github.com/Router-Labs/router-sdk/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Router-Labs/router-sdk/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Router-Labs/router-sdk/compare/v1.2.0...v2.0.0
+[1.2.0]: https://github.com/Router-Labs/router-sdk/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Router-Labs/router-sdk/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Router-Labs/router-sdk/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Router-Labs/router-sdk/releases/tag/v1.0.0
