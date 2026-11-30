@@ -2,6 +2,8 @@
  * Test fixtures for @solrouter/sdk
  */
 
+import { x25519 } from '@noble/curves/ed25519';
+
 // Mock API responses
 export const mockPlainChatResponse = {
   reply: 'This is a test response from the AI model.',
@@ -30,8 +32,11 @@ export const mockBalanceResponse = {
   balance_formatted: '$10.5432 USDC',
 };
 
+export const TEST_TEE_PRIVATE_KEY = new Uint8Array(32).fill(7);
+export const TEST_TEE_PUBLIC_KEY = Buffer.from(x25519.getPublicKey(TEST_TEE_PRIVATE_KEY)).toString('base64');
+
 export const mockTeePublicKeyResponse = {
-  publicKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', // 32 bytes base64
+  publicKey: TEST_TEE_PUBLIC_KEY,
 };
 
 // Error responses
@@ -44,13 +49,13 @@ export const mockUnauthorizedResponse = {
   message: 'Invalid or expired token',
 };
 
-// Model mapping expectations — open-source / self-hosted Nosana models only
+// Model mapping expectations: open-source / self-hosted Nosana models only
 export const MODEL_MAPPINGS = {
   'gpt-oss-20b': 'nosana:gpt-oss:20b',
   'qwen3-8b': 'nosana:qwen3:8b',
 } as const;
 
-// Endpoint mapping expectations — all open-weight models run on the Nosana node
+// Endpoint mapping expectations: all open-weight models run on the Nosana node
 export const ENDPOINT_MAPPINGS = {
   'nosana:': '/nosana',
   'unknown:': '/router',
@@ -67,4 +72,6 @@ export const mockEncryptedData = {
   nonce: 'base64encodednonce',
   publicKey: 'base64encodedpublickey',
   ephemeralPrivateKey: 'base64encodedprivatekey',
+  algorithm: 'X25519-XChaCha20-Poly1305',
+  version: '3.0-xchacha',
 };

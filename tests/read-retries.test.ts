@@ -8,6 +8,7 @@ vi.mock('../src/encryption.js', () => ({
   decrypt: vi.fn(),
   packageForTEE: vi.fn(),
   clearSession: vi.fn(),
+  forgetTeePublicKey: vi.fn(),
 }));
 
 const mockFetch = vi.fn();

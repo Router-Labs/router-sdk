@@ -3,14 +3,14 @@
 [![npm version](https://img.shields.io/npm/v/@solrouter/sdk.svg)](https://www.npmjs.com/package/@solrouter/sdk)
 [![CI](https://github.com/Router-Labs/router-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/Router-Labs/router-sdk/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
-[![Node](https://img.shields.io/badge/node-%3E%3D18-brightgreen.svg)](https://nodejs.org)
+[![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
 
 **Privacy-first AI API client with end-to-end encryption.**
 
 Your prompts are encrypted on your device before they ever leave it. The SolRouter
-backend is a blind relay — it routes the encrypted blob without being able to read
+backend is a blind relay. It routes the encrypted blob without being able to read
 it. Decryption happens only inside a hardware-isolated Trusted Execution Environment
-(Intel TDX). Billed per call in USDC or `$ROUTER` on Solana — no email, no account.
+(Intel TDX). Billed per call in USDC or `$ROUTER` on Solana. No email, no account.
 
 > Full documentation: **[docs.solrouter.com](https://docs.solrouter.com)**
 
@@ -24,7 +24,7 @@ yarn add @solrouter/sdk
 pnpm add @solrouter/sdk
 ```
 
-Requires Node.js ≥ 18.
+Requires Node.js ≥ 20.
 
 ## Quick Start
 
@@ -42,14 +42,14 @@ console.log(response.message);
 
 ## How It Works
 
-1. **Client-side encryption** — your prompt is encrypted with Arcium's `RescueCipher`
-   over an ephemeral X25519 key exchange before leaving your device. No wallet
-   signature required.
-2. **Blind backend** — the server only ever sees ciphertext. It cannot read your prompt.
-3. **TEE processing** — decryption happens only inside a hardware-isolated Intel TDX
+1. **Client-side encryption**. Your prompt is encrypted with XChaCha20-Poly1305
+   over an ephemeral X25519 key exchange before leaving your device. The wire
+   version is `3.0-xchacha`. No wallet signature is required.
+2. **Blind backend**. The server only ever sees ciphertext. It cannot read your prompt.
+3. **TEE processing**. Decryption happens only inside a hardware-isolated Intel TDX
    enclave (Phala dStack).
-4. **Encrypted response** — the model's reply is encrypted back to you and decrypted
-   locally.
+4. **Encrypted response**. The model's reply is encrypted back to you and decrypted
+   locally. Tampered ciphertext fails AEAD verification instead of decrypting to garbage.
 
 ## API Reference
 
@@ -62,14 +62,19 @@ const client = new SolRouter({
   encrypted: true,              // Optional. Encrypt by default (default: true).
   retryReads: true,             // Optional. Bounded safe-read retries (default: true).
   teePublicKey: '<base64>',     // Optional. Pin the TEE key; throws on mismatch (default: none).
+  verifyAttestation: false,       // Optional. Verify TDX attestation before encrypting.
+  attestationOptions: {           // Optional DCAP collateral settings.
+    pccsUrl: 'https://...',
+    timeoutMs: 30000,
+  },
 });
 ```
 
 Set `teePublicKey` to a base64 TEE X25519 public key to pin it. When set, the SDK
 compares the key served by `GET /tee/public-key` to your pinned value and refuses
 to encrypt on a mismatch, so a compromised backend cannot substitute its own key
-and read your prompts. When unset, the served key is trusted as before. See
-[Privacy Guarantee](#privacy-guarantee).
+and read your prompts. When unset, the served key is trusted unless attestation
+verification is enabled. See [Privacy Guarantee](#privacy-guarantee).
 
 The default `baseUrl` is `https://api.solrouter.com`. Pass your own `baseUrl` to
 point at a self-hosted backend; explicit URLs are never rewritten. The connection
@@ -142,7 +147,7 @@ console.log(balance.balance);          // 10.5
 ### `client.skills`
 
 Introspect the [agentskills.io](https://agentskills.io) skills the backend can inject
-into `/router` calls. These are for listing and pre-flight checks — the backend
+into `/router` calls. These are for listing and pre-flight checks. The backend
 auto-injects matched skills, so you don't need to call these to *use* a skill.
 
 ```typescript
@@ -163,10 +168,19 @@ client.clearSession();
 ### Advanced: encryption primitives
 
 For custom transports, the encryption helpers are exported directly. They operate on
-the exported `EncryptedData` type:
+the exported `EncryptedData` type. `decrypt()` returns exact plaintext; `client.chat()`
+performs JSON response-envelope extraction at the application layer.
 
 ```typescript
-import { encrypt, decrypt, packageForTEE, fetchTeePublicKey, clearSession } from '@solrouter/sdk';
+import {
+  encrypt,
+  decrypt,
+  packageForTEE,
+  fetchTeePublicKey,
+  fetchTeeAttestation,
+  verifyTeeAttestation,
+  clearSession,
+} from '@solrouter/sdk';
 import type { EncryptedData } from '@solrouter/sdk';
 ```
 
@@ -178,8 +192,8 @@ preflight performed by encrypted chat). The policy is:
 
 - Retry HTTP **429, 502 and 503** only, with at most **two retries** after the
   initial request (three attempts total).
-- Exponential backoff with jitter: the first delay is 250–499 ms and the second
-  is 500–999 ms when the server supplies no longer cooldown.
+- Exponential backoff with jitter: the first delay is 250-499 ms and the second
+  is 500-999 ms when the server supplies no longer cooldown.
 - Honor a readable `Retry-After` header expressed as non-negative integer seconds
   or an HTTP-date. Wait for the greater of the server cooldown and the local
   backoff. Missing, malformed, zero or past values use the local backoff.
@@ -197,12 +211,15 @@ standalone helpers also accept an opt-out: `fetchTeePublicKey(baseUrl, false)` a
 `encrypt(message, baseUrl, false)`. An exhausted public-key read still refuses to
 encrypt; no fallback key or plaintext fallback is introduced.
 
-**POST requests are never automatically replayed**, including plain/encrypted
-chat, BRAID and `skills.match()`. An inference request may have been processed or
-charged before a gateway error reaches the caller. Do not wrap chat, payment or
-swap operations in a generic retry loop without a documented server-side
-idempotency guarantee. The public-key preflight can retry; the inference POST
-that follows it cannot.
+**POST requests are not automatically replayed**, including plain/encrypted chat,
+BRAID and `skills.match()`. An inference request may have been processed or charged
+before a gateway error reaches the caller. Do not wrap chat, payment or swap operations
+in a generic retry loop without a documented server-side idempotency guarantee.
+
+There is one bounded exception. If an encrypted inference POST returns HTTP 409 with
+`tee_key_mismatch`, the enclave rejected the ciphertext before running inference. The
+SDK forgets the cached key, refetches it, reseals the prompt, and retries once. A second
+failure surfaces to the caller.
 
 ### Subscription plans and server responsibilities
 
@@ -247,7 +264,7 @@ Live pricing is returned by the backend; see [docs.solrouter.com](https://docs.s
 
 When encryption is enabled (the default):
 
-- Prompts are encrypted on your device with Arcium's `RescueCipher` (X25519 key exchange).
+- Prompts are encrypted on your device with XChaCha20-Poly1305 after X25519 key exchange and HKDF-SHA256 key derivation.
 - The SolRouter backend **never** sees your plaintext prompts.
 - Decryption happens only inside a hardware-isolated Intel TDX enclave.
 - On-chain privacy attestations (Light Protocol) are available for verification.
@@ -257,28 +274,28 @@ falling back to a guessable key.
 
 ### Trust model and current limits
 
-Be honest about what protects your prompt today. Client-side confidentiality
-currently depends on trusting the backend to return a genuine TEE public key. The
-SDK fetches that key from `GET /tee/public-key` and, by default, does not verify it
-against a hardware attestation. A malicious or compromised backend could serve its
-own key and read your prompts (key substitution).
-
+By default, the SDK trusts the TEE public key served by `GET /tee/public-key`.
+A malicious or compromised backend could substitute its own key and read prompts.
 Two mitigations exist:
 
-- **Pin the key.** Pass `teePublicKey` (base64) in the constructor. The SDK then
-  compares the served key to your pin and refuses to encrypt on a mismatch. Get the
-  expected key from a trusted channel (for example, a value you verified once and
-  stored).
-- **Full attestation is a tracked follow-up.** End-to-end Intel TDX (Phala dstack)
-  attestation that binds the enclave to the served key, so the SDK can verify it before
-  encrypting, is planned. Binding the key alone is not enough: real verification must
-  also check the enclave measurements (MRTD and the RTMR event log), so the SDK trusts
-  the intended enclave and not just any genuine TDX enclave. Tracked in
-  [SolRouter#230](https://github.com/Router-Labs/SolRouter/issues/230).
+- **Pin the key.** Pass `teePublicKey` (base64) in the constructor. The SDK compares
+  the served key to your pin and refuses to encrypt on a mismatch. Get the expected
+  key from a trusted channel.
+- **Verify TDX attestation.** Install the optional peer with
+  `npm install @phala/dcap-qvl`, then pass `verifyAttestation: true`. Before the first
+  use of a served key, the SDK fetches `GET /tee/attestation`, DCAP-verifies the quote,
+  requires TCB status `UpToDate`, checks the report data key binding, and compares the
+  served key byte-for-byte with the attested key. Any failure refuses to encrypt.
+  The backend must expose the matching `enclavePubkey`; without it verification fails
+  closed. A successful verification is cached only for that key in the current process.
 
-Server responses also use the RescueCipher without a separate authentication tag, so
-tampering or truncation of a response is not currently detected client-side. Response
-integrity is a tracked follow-up.
+The attestation check proves that genuine Intel TDX hardware controls the attested key.
+It does not yet pin the expected enclave measurements (MRTD and the RTMR event log), so
+it does not prove that the intended enclave image is running. Manual key pinning remains
+supported and is independent of this check.
+
+Server responses use the same authenticated v3 wire format. Tampering or truncation of
+a response throws client-side.
 
 ## Testing Your Setup
 
@@ -320,10 +337,10 @@ It verifies (1) API key validity, (2) encrypted chat, and (3) live web search:
 
 ## Links
 
-- **Docs** — [docs.solrouter.com](https://docs.solrouter.com)
-- **Get an API key** — [solrouter.com/sdk](https://solrouter.com/sdk)
-- **npm** — [@solrouter/sdk](https://www.npmjs.com/package/@solrouter/sdk)
-- **GitHub** — [Router-Labs/router-sdk](https://github.com/Router-Labs/router-sdk)
+- **Docs**: [docs.solrouter.com](https://docs.solrouter.com)
+- **Get an API key**: [solrouter.com/sdk](https://solrouter.com/sdk)
+- **npm**: [@solrouter/sdk](https://www.npmjs.com/package/@solrouter/sdk)
+- **GitHub**: [Router-Labs/router-sdk](https://github.com/Router-Labs/router-sdk)
 
 ## License
 

@@ -37,4 +37,18 @@ export {
   packageForTEE,
   clearSession,
   fetchTeePublicKey,
+  fetchTeeAttestation,
+  forgetTeePublicKey,
+  ENCRYPTION_VERSION,
+  ENCRYPTION_ALGORITHM,
 } from './encryption.js';
+export type { EncryptAttestationOptions } from './encryption.js';
+
+// TDX attestation verification. The DCAP backend is an optional peer.
+export { verifyTeeAttestation, TeeAttestationError } from './attestation.js';
+export type {
+  TeeAttestation,
+  TeeAttestationVerification,
+  TeeEncryptionProof,
+  VerifyTeeAttestationInput,
+} from './attestation.js';

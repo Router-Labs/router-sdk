@@ -24,6 +24,7 @@ vi.mock('../src/encryption.js', () => ({
   packageForTEE: vi.fn(),
   clearSession: vi.fn(),
   fetchTeePublicKey: vi.fn(),
+  forgetTeePublicKey: vi.fn(),
 }));
 
 describe('Balance API', () => {

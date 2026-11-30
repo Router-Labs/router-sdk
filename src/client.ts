@@ -4,7 +4,7 @@
  * Privacy-first AI API client with end-to-end encryption.
  */
 
-import { encrypt, decrypt, packageForTEE, clearSession } from './encryption.js';
+import { encrypt, decrypt, packageForTEE, clearSession, forgetTeePublicKey } from './encryption.js';
 import { fetchRead } from './read.js';
 import type {
   SolRouterConfig,
@@ -31,6 +31,8 @@ export class SolRouter {
   private encrypted: boolean;
   private retryReads: boolean;
   private teePublicKey?: string;
+  private verifyAttestation: boolean;
+  private attestationOptions?: SolRouterConfig['attestationOptions'];
 
   constructor(config: SolRouterConfig) {
     if (!config.apiKey) {
@@ -46,6 +48,8 @@ export class SolRouter {
     this.encrypted = config.encrypted !== false; // Default to true
     this.retryReads = config.retryReads !== false;
     this.teePublicKey = config.teePublicKey;
+    this.verifyAttestation = config.verifyAttestation === true;
+    this.attestationOptions = config.attestationOptions;
   }
 
   /**
@@ -58,7 +62,7 @@ export class SolRouter {
   async chat(prompt: string, options: ChatOptions = {}): Promise<ChatResponse> {
     const useEncryption = options.encrypted ?? this.encrypted;
 
-    // BRAID reasoning path — routes through the plaintext /agent endpoint, which
+    // BRAID reasoning path: routes through the plaintext /agent endpoint, which
     // has no client-side encryption transport. Refuse rather than silently send
     // the prompt in cleartext when the caller expects encryption (the default).
     if (options.reasoning === 'braid') {
@@ -81,7 +85,7 @@ export class SolRouter {
   }
 
   /**
-   * BRAID-guided chat — routes to the agent endpoint with reasoning: 'braid'
+   * BRAID-guided chat: routes to the agent endpoint with reasoning: 'braid'
    */
   private async braidChat(prompt: string, options: ChatOptions): Promise<ChatResponse> {
     const model = MODEL_MAP[options.model || DEFAULT_MODEL] || options.model || MODEL_MAP[DEFAULT_MODEL];
@@ -135,15 +139,23 @@ export class SolRouter {
     model: string,
     options: ChatOptions
   ): Promise<ChatResponse> {
-    // Encrypt the prompt. Only pass the pin arg when one is configured, so the
-    // default call shape (3 args) is unchanged when no key is pinned.
-    const encryptedData = this.teePublicKey
-      ? await encrypt(prompt, this.baseUrl, this.retryReads, this.teePublicKey)
-      : await encrypt(prompt, this.baseUrl, this.retryReads);
-    const encryptedPackage = packageForTEE(encryptedData);
+    const attestation = this.verifyAttestation
+      ? {
+          verify: true,
+          pccsUrl: this.attestationOptions?.pccsUrl,
+          timeoutMs: this.attestationOptions?.timeoutMs,
+        }
+      : undefined;
 
-    // Send to TEE endpoint
-    const response = await fetch(`${this.baseUrl}/tee/process`, {
+    const encryptPrompt = () => encrypt(
+      prompt,
+      this.baseUrl,
+      this.retryReads,
+      this.teePublicKey,
+      attestation,
+    );
+
+    const postEncryptedPrompt = (encryptedPackage: string) => fetch(`${this.baseUrl}/tee/process`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -160,9 +172,25 @@ export class SolRouter {
       }),
     });
 
-    if (!response.ok) {
+    let encryptedData = await encryptPrompt();
+    let encryptedPackage = packageForTEE(encryptedData);
+    let response = await postEncryptedPrompt(encryptedPackage);
+
+    // A 409 tee_key_mismatch means the enclave rejected the ciphertext before
+    // running inference. Refetch its key once, reseal, and retry that one time.
+    // This is the only inference POST the SDK replays.
+    let retriedAfterKeyMismatch = false;
+    while (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Unknown error' })) as { error?: string; message?: string };
-      throw new Error(`SolRouter API error: ${error.error || error.message || response.statusText}`);
+      const canRetryKeyMismatch = response.status === 409 && error.error === 'tee_key_mismatch' && !retriedAfterKeyMismatch;
+      if (!canRetryKeyMismatch) {
+        throw new Error(`SolRouter API error: ${error.error || error.message || response.statusText}`);
+      }
+      retriedAfterKeyMismatch = true;
+      forgetTeePublicKey(this.baseUrl);
+      encryptedData = await encryptPrompt();
+      encryptedPackage = packageForTEE(encryptedData);
+      response = await postEncryptedPrompt(encryptedPackage);
     }
 
     const data = await response.json() as {
@@ -185,10 +213,16 @@ export class SolRouter {
       if (typeof data.encryptedResponse !== 'string') {
         throw new Error('missing encryptedResponse');
       }
-      decryptedMessage = await decrypt(
+      const plaintext = await decrypt(
         JSON.parse(data.encryptedResponse),
         encryptedData.ephemeralPrivateKey
       );
+      try {
+        const responseObject = JSON.parse(plaintext) as { response?: string; message?: string };
+        decryptedMessage = responseObject.response || responseObject.message || plaintext;
+      } catch {
+        decryptedMessage = plaintext;
+      }
     } catch (err) {
       throw new Error(
         `SolRouter API error: malformed encrypted response (${(err as Error).message})`
@@ -298,7 +332,7 @@ export class SolRouter {
    * Agent Skills (agentskills.io) exposed by the SolRouter backend.
    *
    * The backend auto-injects matched SKILL.md content into /router calls,
-   * so you don't need to call these to "use" a skill — they're for
+   * so you don't need to call these to "use" a skill. They're for
    * introspection, listing in UIs, and pre-flight checks.
    *
    * @example
